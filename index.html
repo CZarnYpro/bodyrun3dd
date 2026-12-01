@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#111827">
+<title>BODY RUN 3D</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+*{box-sizing:border-box} body{margin:0;background:#111827;color:#fff;overflow:hidden}
+#game{position:fixed;inset:0;width:100%;height:100%;display:block}
+#camera{position:fixed;right:12px;top:calc(env(safe-area-inset-top) + 12px);width:112px;height:148px;object-fit:cover;transform:scaleX(-1);border:2px solid #fff;border-radius:16px;background:#263449;z-index:3}
+#hud{position:fixed;top:calc(env(safe-area-inset-top) + 12px);left:12px;z-index:4;display:flex;gap:8px;align-items:flex-start;pointer-events:none}
+.pill{background:#101827d9;border:1px solid #ffffff25;border-radius:14px;padding:8px 11px;font-weight:700;font-size:13px;box-shadow:0 4px 18px #0004}
+#status{position:fixed;top:calc(env(safe-area-inset-top) + 58px);right:12px;z-index:4;background:#101827df;border-radius:10px;padding:6px 9px;font-size:11px;max-width:145px;text-align:center}
+#panel{position:fixed;inset:0;display:grid;place-items:center;z-index:8;background:linear-gradient(145deg,#111827f2,#172554ee);padding:24px}
+.card{width:min(440px,100%);background:#ffffff10;border:1px solid #ffffff25;border-radius:24px;padding:24px;box-shadow:0 20px 70px #0008}
+h1{font-size:34px;line-height:1;margin:0 0 8px;letter-spacing:-1.5px}
+.sub{color:#cbd5e1;font-size:14px;line-height:1.5}
+button{border:0;border-radius:15px;padding:15px 18px;font-size:16px;font-weight:800;background:#a3e635;color:#17220b;width:100%;margin-top:16px}
+button:disabled{opacity:.55}
+.small{font-size:12px;color:#cbd5e1;line-height:1.5;margin-top:12px}
+#message{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 24px);transform:translateX(-50%);z-index:5;background:#101827dd;border:1px solid #ffffff25;padding:10px 15px;border-radius:15px;font-weight:700;text-align:center;white-space:nowrap;max-width:90vw;font-size:13px}
+#restart{position:fixed;bottom:calc(env(safe-area-inset-bottom) + 18px);right:12px;width:auto;margin:0;padding:10px 13px;font-size:12px;z-index:6;background:#fbbf24}
+.hidden{display:none!important}
+@media(min-width:700px){#camera{width:160px;height:210px}#status{top:calc(env(safe-area-inset-top) + 225px);max-width:160px}}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<video id="camera" autoplay playsinline muted></video>
+<div id="hud">
+ <div class="pill">⭐ <span id="score">0</span></div>
+ <div class="pill">❤️ <span id="lives">3</span></div>
+</div>
+<div id="status">Kamera nieuruchomiona</div>
+<div id="message">Ustaw telefon stabilnie i stań 2–3 m od kamery</div>
+<button id="restart" class="hidden">↻ Od nowa</button>
+<div id="panel">
+ <div class="card">
+  <h1>BODY RUN <span style="color:#a3e635">3D</span></h1>
+  <div style="font-weight:700;color:#fbbf24;margin-bottom:12px">RUCH TO TWOJE STEROWANIE</div>
+  <p class="sub">Pierwszy prototyp na iPhone: kamera wykrywa pozycję ciała, a kolorowy bohater 3D reaguje na wychylenia, skoki i przysiady.</p>
+  <p class="sub"><b>Sterowanie:</b> przechyl się w lewo/prawo, podskocz albo zrób przysiad. Zbieraj gwiazdki i omijaj przeszkody.</p>
+  <button id="start">WŁĄCZ KAMERĘ I GRAJ</button>
+  <div class="small">Wymagany Safari i dostęp do kamery. Kamera działa wyłącznie po Twojej zgodzie. Najlepiej ustaw telefon pionowo, stabilnie, tak aby całe ciało było widoczne.</div>
+  <div class="small" id="loadnote">Ładowanie silnika 3D i modelu AI nastąpi po naciśnięciu przycisku.</div>
+ </div>
+</div>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+const $=id=>document.getElementById(id);
+const canvas=$('game'),video=$('camera'),panel=$('panel'),status=$('status'),message=$('message');
+let scene,camera3d,renderer,player,legs=[],arms=[],obstacles=[],stars=[],score=0,lives=3,running=false,poseLandmarker,lastVideoTime=-1;
+let lane=0, crouch=0, jump=0, lean=0, lastJump=0, lastCrouch=0, lastSpawn=0, speed=0.13, gameOver=false;
+const clock=new THREE.Clock();
+function mat(color,roughness=.7){return new THREE.MeshStandardMaterial({color,roughness});}
+function box(w,h,d,color,x,y,z,parent=scene){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat(color));m.position.set(x,y,z);parent.add(m);return m;}
+function sphere(r,color,x,y,z,parent=scene){const m=new THREE.Mesh(new THREE.SphereGeometry(r,20,16),mat(color));m.position.set(x,y,z);parent.add(m);return m;}
+function makePlayer(){
+ player=new THREE.Group(); scene.add(player); player.position.set(0,0,1.3);
+ const body=box(.62,.85,.38,0x22c55e,0,1.25,0,player); body.castShadow=true;
+ const belly=sphere(.27,0xfde68a,0,1.25,.205,player); belly.scale.set(1,.75,.3);
+ const head=sphere(.36,0xfbbf24,0,1.95,0,player);
+ sphere(.055,0x111827,-.13,2,.30,player); sphere(.055,0x111827,.13,2,.30,player);
+ sphere(.07,0xf97316,0,1.84,.32,player);
+ const hat=sphere(.37,0x8b5cf6,0,2.22,0,player); hat.scale.set(1,.35,1);
+ for(let s of [-1,1]){
+  const arm=new THREE.Group();arm.position.set(s*.38,1.55,0);player.add(arm);
+  const upper=box(.18,.58,.18,0x38bdf8,0,-.27,0,arm); upper.rotation.z=s*.12;
+  sphere(.13,0xfbbf24,0,-.59,0,arm);arms.push(arm);
+  const leg=new THREE.Group();leg.position.set(s*.19,.85,0);player.add(leg);
+  box(.22,.62,.24,0x2563eb,0,-.3,0,leg);
+  box(.28,.16,.42,0xf97316,0,-.62,.08,leg);legs.push(leg);
+ }
+}
+function init3d(){
+ scene=new THREE.Scene();scene.background=new THREE.Color(0x9bdcff);scene.fog=new THREE.Fog(0x9bdcff,12,35);
+ camera3d=new THREE.PerspectiveCamera(58,innerWidth/innerHeight,.1,100);camera3d.position.set(0,4.2,9);camera3d.lookAt(0,1,0);
+ renderer=new THREE.WebGLRenderer({canvas,antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.setSize(innerWidth,innerHeight);renderer.shadowMap.enabled=true;
+ scene.add(new THREE.HemisphereLight(0xffffff,0x6482a5,2));
+ const sun=new THREE.DirectionalLight(0xffffff,2.2);sun.position.set(-4,8,6);sun.castShadow=true;scene.add(sun);
+ // Track and colorful scenery
+ box(7,.25,38,0x475569,0,-.15,-10);
+ for(let x of [-3.6,3.6]){box(.35,1,38,0x16a34a,x,.35,-10);for(let z=3;z>-30;z-=4){box(.22,.22,.22,0xfde047,x,.95,z);}}
+ for(let z=3;z>-30;z-=3){box(.06,.015,.7,0xffffff,0,.0,z);}
+ for(let i=0;i<18;i++){const x=(i%2?1:-1)*(5+Math.random()*3),z=-Math.random()*35;const tree=new THREE.Group();scene.add(tree);box(.22,1,.22,0x92400e,x,.45,z,tree);const crown=sphere(.75, i%3?0x22c55e:0x84cc16,x,1.35,z,tree);crown.scale.set(1,1.15,1);}
+ makePlayer();
+}
+function spawn(){
+ const laneX=[-2,0,2][Math.floor(Math.random()*3)];
+ const isStar=Math.random()>.62;
+ const g=new THREE.Group();scene.add(g);g.position.set(laneX,isStar?1.35:.65,-27);
+ if(isStar){const m=new THREE.Mesh(new THREE.TorusGeometry(.35,.12,10,20),mat(0xfacc15));g.add(m);stars.push(g);}
+ else{const colors=[0xef4444,0xa855f7,0xf97316];box(1.05,1.2,.8,colors[Math.floor(Math.random()*3)],0,.6,0,g);obstacles.push(g);}
+}
+function poseCenter(p){const a=p[23],b=p[24];return (a.x+b.x)/2;}
+function setupAI(){
+ return import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm').then(async mp=>{
+  const vision=await mp.FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+  poseLandmarker=await mp.PoseLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',delegate:'GPU'},runningMode:'VIDEO',numPoses:1});
+ });
+}
+function readPose(){
+ if(!poseLandmarker||video.readyState<2||video.currentTime===lastVideoTime)return;
+ lastVideoTime=video.currentTime;
+ const result=poseLandmarker.detectForVideo(video,performance.now());
+ if(!result.landmarks?.length){status.textContent='Pokaż całe ciało kamerze';return;}
+ const p=result.landmarks[0],ls=p[11],rs=p[12],lh=p[23],rh=p[24],nose=p[0],la=p[27],ra=p[28];
+ const visibility=[ls,rs,lh,rh].every(v=>(v.visibility??1)>.35);
+ if(!visibility){status.textContent='Odsuń się – pokaż tułów i nogi';return;}
+ const center=(lh.x+rh.x)/2;
+ lean=THREE.MathUtils.clamp((.5-center)*5,-1,1); // mirrored camera feel
+ lane=lean;
+ const shoulderY=(ls.y+rs.y)/2,hipY=(lh.y+rh.y)/2;
+ const ratio=(hipY-shoulderY);
+ const feetY=(la.y+ra.y)/2;
+ const now=performance.now();
+ const isCrouch=ratio<.19;
+ const isJump=feetY<.82 && ratio>.23;
+ if(isCrouch && now-lastCrouch>850){crouch=1;lastCrouch=now;}
+ if(isJump && now-lastJump>850){jump=1;lastJump=now;}
+ status.textContent='Ciało wykryte ✓';
+}
+function update(dt){
+ if(!running||gameOver)return;
+ readPose();
+ player.position.x=THREE.MathUtils.damp(player.position.x,lane*2,5,dt);
+ player.position.y=THREE.MathUtils.damp(player.position.y,jump?1.1:0,5,dt);
+ player.scale.y=THREE.MathUtils.damp(player.scale.y,crouch?.65:1,8,dt);
+ jump=Math.max(0,jump-dt*1.7);crouch=Math.max(0,crouch-dt*2.5);
+ player.rotation.z=THREE.MathUtils.damp(player.rotation.z,-lean*.18,5,dt);
+ arms.forEach((a,i)=>{a.rotation.z=(i===0?-.3:.3)+Math.sin(performance.now()*.006)*.12;});
+ legs.forEach((l,i)=>{l.rotation.x=Math.sin(performance.now()*.009+i*Math.PI)*.35;});
+ const t=performance.now();
+ if(t-lastSpawn>1150){spawn();lastSpawn=t;}
+ for(const arr of [obstacles,stars]){
+  for(let i=arr.length-1;i>=0;i--){
+   const o=arr[i];o.position.z+=speed*60*dt;
+   o.rotation.y+=dt*1.8;
+   if(o.position.z>1){
+    if(arr===obstacles){
+      const same=Math.abs(o.position.x-player.position.x)<1.1;
+      const duck=player.scale.y<.8, airborne=player.position.y>.45;
+      if(same && !duck && !airborne){lives--; $('lives').textContent=lives;if(lives<=0)endGame();}
+    }else{score+=10;$('score').textContent=score;}
+    scene.remove(o);arr.splice(i,1);
+   }
+  }
+ }
+}
+function endGame(){gameOver=true;message.textContent='Koniec gry! Wynik: '+score+' pkt';$('restart').classList.remove('hidden');}
+function animate(){requestAnimationFrame(animate);const dt=Math.min(clock.getDelta(),.04);if(running)update(dt);if(renderer)renderer.render(scene,camera3d);}
+async function start(){
+ $('start').disabled=true;$('loadnote').textContent='Proszę czekać – uruchamiam kamerę i model AI…';
+ try{
+  if(!navigator.mediaDevices?.getUserMedia)throw new Error('Safari wymaga bezpiecznego połączenia HTTPS, aby uruchomić kamerę.');
+  const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640},height:{ideal:480}},audio:false});
+  video.srcObject=stream;await video.play();
+  $('loadnote').textContent='Ładuję model rozpoznawania ciała…';
+  await setupAI();
+  init3d();panel.classList.add('hidden');running=true;message.textContent='Przechyl się w lewo/prawo • skocz • kucnij';animate();
+ }catch(e){$('start').disabled=false;$('loadnote').textContent='Nie udało się uruchomić: '+e.message+' Spróbuj w Safari przez HTTPS i zezwól na kamerę.';status.textContent='Błąd kamery / AI';}
+}
+$('start').addEventListener('click',start);
+$('restart').addEventListener('click',()=>{score=0;lives=3;$('score').textContent='0';$('lives').textContent='3';gameOver=false;running=true;message.textContent='Gramy dalej!';$('restart').classList.add('hidden');obstacles.concat(stars).forEach(o=>scene.remove(o));obstacles=[];stars=[];});
+addEventListener('resize',()=>{if(renderer){camera3d.aspect=innerWidth/innerHeight;camera3d.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);}});
+</script>
+</body>
+</html>
